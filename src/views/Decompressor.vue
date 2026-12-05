@@ -131,8 +131,15 @@
 <script>
 import platform from 'platform-detect/os.mjs'
 import { Buffer } from 'buffer'
+import { xml2js } from 'xml-js'
 
-import { DecompressSave, CompressSave } from '@/helpers/CompressionHelpers.js'
+import {
+  DecompressSave,
+  CompressSave,
+  DecompressSub,
+  desanitized_js2xml,
+  gsHeader,
+} from '@/helpers/CompressionHelpers.js'
 
 export default {
   data() {
@@ -216,6 +223,139 @@ export default {
       }
       this.savesList = tempList
     },
+    /**
+     * Keeps sub file names, submarine root names and gamesession references consistent
+     * in a decompressed/compressed save object. Returns a new object with fixes applied
+     * and reports what changed via alerts.
+     * @param {Object} saveData object where keys are file names and values are Buffers
+     * @returns {Object} fixed save object
+     */
+    fixSubReferences(saveData) {
+      const result = { ...saveData }
+      const alerts = []
+
+      // parse gamesession if present
+      let gamesession = null
+      if (result['gamesession.xml']) {
+        try {
+          let str = result['gamesession.xml'].toString('utf-8')
+          str = str.replace(/^\uFEFF/, '')
+          if (str.startsWith(gsHeader)) str = str.substring(gsHeader.length)
+          gamesession = xml2js(str)
+        } catch (err) {
+          console.warn(`Failed to parse gamesession.xml for sub reference check:`, err)
+        }
+      }
+
+      const root = gamesession?.elements?.[0]
+      const ownedEl = root?.elements?.find((el) => el.name === 'ownedsubmarines')
+      const ownedNames = ownedEl?.elements?.map((el) => el.attributes?.name).filter(Boolean) ?? []
+
+      // 1. rename sub file keys to match the submarine root name inside them
+      for (const [filename, content] of Object.entries({ ...result })) {
+        if (!filename.endsWith('.sub')) continue
+        let rootName = null
+        try {
+          rootName = xml2js(DecompressSub(content))?.elements?.[0]?.attributes?.name
+        } catch (err) {
+          console.warn(`Failed to parse ${filename} for sub reference check:`, err)
+        }
+        if (!rootName) continue
+        const expected = rootName + '.sub'
+        if (filename === expected) continue
+        if (result[expected]) {
+          delete result[filename]
+          alerts.push({
+            type: 'warning',
+            text: `Both "${filename}" and "${expected}" were in the save - removed "${filename}" (submarine is named "${rootName}").`,
+          })
+        } else {
+          result[expected] = result[filename]
+          delete result[filename]
+          alerts.push({
+            type: 'success',
+            text: `Renamed sub file "${filename}" to "${expected}" to match submarine name "${rootName}".`,
+          })
+        }
+      }
+
+      if (!root || !ownedEl) {
+        for (const a of alerts) this.$store.dispatch('showAlert', a)
+        return result
+      }
+
+      // 2. owned submarines without a file: treat as rename when there is exactly one
+      // attached sub with a different name
+      const attachedRootNames = Object.keys(result)
+        .filter((f) => f.endsWith('.sub'))
+        .map((f) => {
+          try {
+            return xml2js(DecompressSub(result[f]))?.elements?.[0]?.attributes?.name
+          } catch (err) {
+            return null
+          }
+        })
+        .filter(Boolean)
+      for (const name of [...ownedNames]) {
+        const hasFile = attachedRootNames.includes(name)
+        if (hasFile) continue
+        if (attachedRootNames.length === 1 && attachedRootNames[0] !== name) {
+          const newName = attachedRootNames[0]
+          const el = ownedEl.elements.find((e) => e.attributes?.name === name)
+          if (el) el.attributes.name = newName
+          const idx = ownedNames.indexOf(name)
+          if (idx !== -1) ownedNames[idx] = newName
+          if (root.attributes?.submarine === name) root.attributes.submarine = newName
+          alerts.push({
+            type: 'success',
+            text: `Submarine "${name}" was renamed to "${newName}" - updated owned submarines and current submarine reference.`,
+          })
+        } else {
+          alerts.push({
+            type: 'warning',
+            text: `Owned submarine "${name}" has no .sub file in the save - add "${name}.sub" or remove it from owned submarines, otherwise the game may fail to load the save.`,
+          })
+        }
+      }
+
+      // 3. every attached sub must be listed in ownedsubmarines
+      for (const rootName of attachedRootNames) {
+        if (!ownedNames.includes(rootName)) {
+          ownedEl.elements.push({ type: 'element', name: 'sub', attributes: { name: rootName } })
+          ownedNames.push(rootName)
+          alerts.push({
+            type: 'success',
+            text: `Added submarine "${rootName}" to owned submarines.`,
+          })
+        }
+      }
+
+      // 4. the current submarine attribute must point at an owned submarine
+      const current = root.attributes?.submarine
+      if (current && !ownedNames.includes(current)) {
+        const fallback = ownedNames.find((name) => attachedRootNames.includes(name))
+        if (fallback) {
+          root.attributes.submarine = fallback
+          alerts.push({
+            type: 'success',
+            text: `Current submarine "${current}" is not in owned submarines - switched to "${fallback}".`,
+          })
+        } else {
+          alerts.push({
+            type: 'error',
+            text: `Current submarine "${current}" is not in owned submarines and no other sub has a file in the save.`,
+          })
+        }
+      }
+
+      // write the fixed gamesession back
+      if (gamesession) {
+        result['gamesession.xml'] = Buffer.from(gsHeader + desanitized_js2xml(gamesession), 'utf-8')
+      }
+
+      for (const a of alerts) this.$store.dispatch('showAlert', a)
+      return result
+    },
     /** Copies save path to clipboard */
     async copyPath() {
       await navigator.clipboard.writeText(this.saveLocation)
@@ -245,6 +385,10 @@ export default {
       let fileContent = await saveFile.getFile()
       let buffer = Buffer.from(await fileContent.arrayBuffer())
       let saveData = DecompressSave(buffer)
+
+      // keep sub file names and gamesession references consistent - the game looks for
+      // <name>.sub inside the save, so a mismatch makes the campaign fail to load
+      saveData = this.fixSubReferences(saveData)
 
       /** @type {FileSystemDirectoryHandle} */
       let saveDir = save.decompressed
@@ -298,8 +442,11 @@ export default {
         saveObject[name] = buffer
       }
 
+      // keep sub file names and gamesession references consistent before compressing
+      const fixedObject = this.fixSubReferences(saveObject)
+
       // compress save
-      let compressed = CompressSave(saveObject)
+      let compressed = CompressSave(fixedObject)
       let blob = new Blob([compressed.buffer], { type: 'application/gzip' })
 
       /** @type {FileSystemFileHandle} */
