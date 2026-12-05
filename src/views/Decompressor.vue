@@ -236,11 +236,18 @@ export default {
 
       // parse gamesession if present
       let gamesession = null
+      let hadHeader = false
       if (result['gamesession.xml']) {
         try {
           let str = result['gamesession.xml'].toString('utf-8')
           str = str.replace(/^\uFEFF/, '')
-          if (str.startsWith(gsHeader)) str = str.substring(gsHeader.length)
+          // the game writes the declaration with \r\n, so match it generically
+          // instead of comparing against gsHeader (which uses \n)
+          const declMatch = str.match(/^<\?xml[^?]*\?>(\r\n|\n)/)
+          if (declMatch) {
+            str = str.substring(declMatch[0].length)
+            hadHeader = true
+          }
           gamesession = xml2js(str)
         } catch (err) {
           console.warn(`Failed to parse gamesession.xml for sub reference check:`, err)
@@ -348,9 +355,15 @@ export default {
         }
       }
 
-      // write the fixed gamesession back
+      // write the fixed gamesession back - reuse the original declaration when there
+      // was one (the game writes it with \r\n), otherwise prepend the standard header
       if (gamesession) {
-        result['gamesession.xml'] = Buffer.from(gsHeader + desanitized_js2xml(gamesession), 'utf-8')
+        const body = desanitized_js2xml(gamesession)
+        let original = result['gamesession.xml'] ? result['gamesession.xml'].toString('utf-8') : ''
+        original = original.replace(/^\uFEFF/, '')
+        const declMatch = original.match(/^<\?xml[^?]*\?>(\r\n|\n)/)
+        const prefix = hadHeader && declMatch ? declMatch[0] : gsHeader
+        result['gamesession.xml'] = Buffer.from(prefix + body, 'utf-8')
       }
 
       for (const a of alerts) this.$store.dispatch('showAlert', a)
