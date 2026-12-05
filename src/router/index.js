@@ -57,7 +57,7 @@ const routes = [
 ]
 
 const router = createRouter({
-  history: createWebHistory('/baro-save-editor/'),
+  history: createWebHistory('/baro-save-editor-HH/'),
   routes,
 })
 
