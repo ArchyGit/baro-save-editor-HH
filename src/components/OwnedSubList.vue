@@ -65,6 +65,22 @@ export default {
         return console.error(`Failed to delete ${subName} - not found in ownedSubmarines`)
       }
       this.ownedSubList.splice(index, 1)
+      // if the deleted sub was the current one, point at another owned sub (or clear) -
+      // otherwise the game fails to find the submarine and the save appears corrupted
+      if (this.$store.state.gamesession.elements[0].attributes.submarine === subName) {
+        let remaining = this.ownedSubList.map((el) => el.attributes.name)
+        let next = remaining.find((name) =>
+          Object.values(subFiles).some((data) => data.elements[0].attributes.name === name),
+        )
+        this.$store.state.gamesession.elements[0].attributes.submarine = next ?? ''
+        this.$store.dispatch('showAlert', {
+          type: next ? 'success' : 'warning',
+          text: next
+            ? `Deleted submarine "${subName}" and switched current submarine to "${next}".`
+            : `Deleted submarine "${subName}" - no submarines left with files attached, set a current submarine before saving.`,
+        })
+        return
+      }
       this.$store.dispatch('showAlert', {
         type: 'success',
         text: `Removed "${subName}" from the owned submarines and "${subFilename}" file from the savefile.`,

@@ -170,6 +170,10 @@ export default createStore({
             })
           }
         }
+
+        // keep sub files, ownedsubmarines and the current submarine attribute consistent -
+        // a mismatch makes the game unable to find the submarine and the save appears corrupted
+        dispatch('syncSubmarineReferences')
       } else if (!state.savefileName) {
         dispatch('showAlert', {
           type: 'info',
@@ -259,6 +263,104 @@ export default createStore({
         })
       }
       commit('SET_LOADING', false)
+    },
+    /**
+     * Keeps sub file names, submarine root names, ownedsubmarines and the current
+     * `submarine` attribute consistent. The game locates submarines by looking for
+     * `<name>.sub` inside the save, so any mismatch between these makes the campaign
+     * fail to load ("corrupted save").
+     */
+    syncSubmarineReferences({ dispatch, state }) {
+      const root = state.gamesession?.elements?.[0]
+      if (!root) return
+      const ownedEl = root.elements?.find((el) => el.name === 'ownedsubmarines')
+      if (!ownedEl) return
+      if (!ownedEl.elements) ownedEl.elements = []
+      const ownedNames = ownedEl.elements.map((el) => el.attributes?.name).filter(Boolean)
+
+      const subRootName = (data) => data?.elements?.[0]?.attributes?.name
+
+      // 1. sub file key must be <rootname>.sub, otherwise the game can't find it
+      for (const [filename, data] of Object.entries({ ...state.subfiles })) {
+        const rootName = subRootName(data)
+        if (!rootName) continue
+        const expected = rootName + '.sub'
+        if (filename === expected) continue
+        if (state.subfiles[expected]) {
+          delete state.subfiles[filename]
+          dispatch('showAlert', {
+            type: 'warning',
+            text: `Both "${filename}" and "${expected}" were attached - removed "${filename}" (submarine is named "${rootName}").`,
+          })
+        } else {
+          state.subfiles[expected] = state.subfiles[filename]
+          delete state.subfiles[filename]
+          dispatch('showAlert', {
+            type: 'success',
+            text: `Renamed sub file "${filename}" to "${expected}" to match submarine name "${rootName}".`,
+          })
+        }
+      }
+
+      // 2. owned submarines without an attached file: if there is exactly one attached sub
+      // with a different name, this is a rename (e.g. after a DLC update) - update the
+      // owned entry and the current submarine pointer instead of just warning.
+      // Runs before adding new entries so a rename doesn't leave a duplicate behind.
+      const attachedRootNames = Object.values(state.subfiles).map(subRootName).filter(Boolean)
+      for (const name of [...ownedNames]) {
+        const hasFile = Object.values(state.subfiles).some((data) => subRootName(data) === name)
+        if (hasFile) continue
+        if (attachedRootNames.length === 1 && attachedRootNames[0] !== name) {
+          const newName = attachedRootNames[0]
+          const el = ownedEl.elements.find((e) => e.attributes?.name === name)
+          if (el) el.attributes.name = newName
+          const idx = ownedNames.indexOf(name)
+          if (idx !== -1) ownedNames[idx] = newName
+          if (root.attributes?.submarine === name) root.attributes.submarine = newName
+          dispatch('showAlert', {
+            type: 'success',
+            text: `Submarine "${name}" was renamed to "${newName}" - updated owned submarines and current submarine reference.`,
+          })
+        } else {
+          dispatch('showAlert', {
+            type: 'warning',
+            text: `Owned submarine "${name}" has no .sub file attached - attach "${name}.sub" or delete it from owned submarines, otherwise the game may fail to load the save.`,
+          })
+        }
+      }
+
+      // 3. every attached sub must be listed in ownedsubmarines
+      for (const data of Object.values(state.subfiles)) {
+        const rootName = subRootName(data)
+        if (rootName && !ownedNames.includes(rootName)) {
+          ownedEl.elements.push({ type: 'element', name: 'sub', attributes: { name: rootName } })
+          ownedNames.push(rootName)
+          dispatch('showAlert', {
+            type: 'success',
+            text: `Added submarine "${rootName}" to owned submarines.`,
+          })
+        }
+      }
+
+      // 4. the current submarine attribute must point at an owned submarine
+      const current = root.attributes?.submarine
+      if (current && !ownedNames.includes(current)) {
+        const fallback = ownedNames.find((name) =>
+          Object.values(state.subfiles).some((data) => subRootName(data) === name),
+        )
+        if (fallback) {
+          root.attributes.submarine = fallback
+          dispatch('showAlert', {
+            type: 'success',
+            text: `Current submarine "${current}" is not in owned submarines - switched to "${fallback}".`,
+          })
+        } else {
+          dispatch('showAlert', {
+            type: 'error',
+            text: `Current submarine "${current}" is not in owned submarines and no other sub has a file attached.`,
+          })
+        }
+      }
     },
     convertSaveFile({ commit, dispatch, state, getters }) {
       // MP to SP convertion
