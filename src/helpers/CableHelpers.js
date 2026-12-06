@@ -120,6 +120,125 @@ export function fixOrphanedCables(sub, mode = 'orphan') {
   return removed
 }
 
+// ---------------------------------------------------------------------------
+// Wire items (redwire/bluewire/... Items) — the physical cable sprites that
+// devices link to via <link w="ID"> inside their ConnectionPanel. These are
+// what the game draws as colored lines; a wire item whose rect lands on no
+// device can still carry a valid <link> connection, so it must never be
+// deleted — only repositioned onto the devices it links.
+// ---------------------------------------------------------------------------
+
+function isWireItem(el) {
+  const ident = el.attributes?.identifier
+  return el.name === 'Item' && typeof ident === 'string' && /wire$/.test(ident)
+}
+
+function rectCenter(rectStr) {
+  const [x, y, w, h] = rectOf(rectStr)
+  return [x + w / 2, y + h / 2]
+}
+
+/**
+ * Collect wire items and the device links that reference them.
+ * Returns { wireItems: Map<id, el>, links: Map<wireId, [{devEl, devId}]> }.
+ */
+function collectWireLinks(sub) {
+  const root = sub?.elements?.[0]
+  const wireItems = new Map()
+  const links = new Map()
+  if (!root) return { wireItems, links }
+  const walk = (el) => {
+    if (!el?.elements) return
+    for (const child of el.elements) {
+      if (isWireItem(child)) wireItems.set(child.attributes.ID, child)
+      walk(child)
+    }
+  }
+  walk(root)
+  // second pass: find <link w="ID"> entries inside ConnectionPanels
+  const walkLinks = (el) => {
+    if (!el?.elements) return
+    for (const child of el.elements) {
+      if (child.name === 'ConnectionPanel') {
+        for (const io of child.elements || []) {
+          for (const link of io.elements || []) {
+            if (link.name === 'link') {
+              const w = link.attributes?.w
+              if (w && wireItems.has(w)) {
+                if (!links.has(w)) links.set(w, [])
+                links.get(w).push({ devEl: el, devId: el.attributes?.ID })
+              }
+            }
+          }
+        }
+      }
+      walkLinks(child)
+    }
+  }
+  walkLinks(root)
+  return { wireItems, links }
+}
+
+/**
+ * Reposition floating wire items so their rect sits on the devices they link.
+ * A wire item is "floating" when neither its left nor right edge lands on any
+ * item/structure rect. For each floating wire item with >=2 linked devices,
+ * the rect is moved to the midpoint between the two devices' centers (the
+ * cable runs between them). Wire items with <2 linked devices are skipped.
+ * Returns { repositioned, skipped }.
+ */
+export function repositionWireItems(sub) {
+  const root = sub?.elements?.[0]
+  if (!root) return { repositioned: 0, skipped: 0 }
+  const { wireItems, links } = collectWireLinks(sub)
+
+  // all rects for hit-testing (items + structures, wire items excluded)
+  const allRects = []
+  const walkRects = (el) => {
+    if (!el?.elements) return
+    for (const child of el.elements) {
+      if (
+        (child.name === 'Item' || child.name === 'Structure') &&
+        child.attributes?.rect &&
+        !isWireItem(child)
+      ) {
+        allRects.push(child.attributes.rect)
+      }
+      walkRects(child)
+    }
+  }
+  walkRects(root)
+
+  const landing = (px, py) =>
+    allRects.some((r) => pointHits(r, px, py))
+
+  let repositioned = 0
+  let skipped = 0
+  for (const [id, wireEl] of wireItems) {
+    const rect = wireEl.attributes?.rect
+    if (!rect) continue
+    const [x, y, w, h] = rectOf(rect)
+    // endpoints: left and right edge centers (cables run horizontally)
+    const leftHits = landing(x, y + h / 2)
+    const rightHits = landing(x + w, y + h / 2)
+    if (leftHits && rightHits) continue // already anchored on both sides
+
+    const devs = links.get(id) || []
+    if (devs.length < 2) {
+      skipped++
+      continue
+    }
+    // midpoint between the two linked devices' centers
+    const c1 = rectCenter(devs[0].devEl.attributes.rect)
+    const c2 = rectCenter(devs[1].devEl.attributes.rect)
+    const mx = (c1[0] + c2[0]) / 2 - w / 2
+    const my = (c1[1] + c2[1]) / 2 - h / 2
+    wireEl.attributes.rect = `${Math.round(mx)},${Math.round(my)},${w},${h}`
+    repositioned++
+  }
+  return { repositioned, skipped }
+}
+
 function findParentArray(root, target) {
   let found = null
   const walk = (el) => {
