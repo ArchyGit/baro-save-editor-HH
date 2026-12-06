@@ -33,6 +33,13 @@
           class="mx-2"
         ></v-checkbox>
         <v-checkbox
+          v-model="removeUnlinked"
+          label="Remove unconnected cable items"
+          hide-details
+          density="compact"
+          class="mx-2"
+        ></v-checkbox>
+        <v-checkbox
           v-model="repositionItems"
           label="Reposition floating wire items"
           hide-details
@@ -54,7 +61,7 @@
 </template>
 
 <script>
-import { analyzeWires, fixOrphanedCables, repositionWireItems } from '@/helpers/CableHelpers'
+import { analyzeWires, fixOrphanedCables, repositionWireItems, removeUnlinkedWireItems } from '@/helpers/CableHelpers'
 
 export default {
   data() {
@@ -62,6 +69,7 @@ export default {
       stats: null,
       removeDead: true,
       removeOrphaned: false,
+      removeUnlinked: false,
       repositionItems: true,
     }
   },
@@ -143,6 +151,10 @@ export default {
       if (this.removeOrphaned) {
         const n = fixOrphanedCables(this.sub, 'orphan')
         parts.push(`removed ${n} one-ended wires`)
+      }
+      if (this.removeUnlinked) {
+        const n = removeUnlinkedWireItems(this.sub, 2)
+        parts.push(`removed ${n} unconnected cable items`)
       }
       if (this.repositionItems) {
         const { repositioned, skipped } = repositionWireItems(this.sub)

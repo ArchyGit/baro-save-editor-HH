@@ -239,6 +239,60 @@ export function repositionWireItems(sub) {
   return { repositioned, skipped }
 }
 
+/**
+ * Remove wire items (redwire/bluewire/... sprites) that have fewer than
+ * minLinks device links — these are cables that never fully connected.
+ * Also removes their <link> references? No — links live on the devices and
+ * would dangle; the game tolerates dangling link ids (they're ignored), but
+ * to be safe we leave them. Returns number of wire items removed.
+ */
+export function removeUnlinkedWireItems(sub, minLinks = 2) {
+  const root = sub?.elements?.[0]
+  if (!root) return 0
+  const wireItems = new Map()
+  const walkWire = (el) => {
+    if (!el?.elements) return
+    for (const c of el.elements) {
+      if (c.name === 'Item' && /wire$/.test(c.attributes?.identifier || '')) {
+        wireItems.set(c.attributes.ID, c)
+      }
+      walkWire(c)
+    }
+  }
+  walkWire(root)
+
+  const linkCount = new Map()
+  const walkLinks = (el) => {
+    if (!el?.elements) return
+    for (const c of el.elements) {
+      if (c.name === 'ConnectionPanel') {
+        for (const io of c.elements || []) {
+          for (const lk of io.elements || []) {
+            if (lk.name === 'link' && wireItems.has(lk.attributes?.w)) {
+              linkCount.set(lk.attributes.w, (linkCount.get(lk.attributes.w) || 0) + 1)
+            }
+          }
+        }
+      }
+      walkLinks(c)
+    }
+  }
+  walkLinks(root)
+
+  let removed = 0
+  for (const [wid, wireEl] of wireItems) {
+    if ((linkCount.get(wid) || 0) >= minLinks) continue
+    const parent = findParentArray(sub, wireEl)
+    if (!parent) continue
+    const idx = parent.indexOf(wireEl)
+    if (idx !== -1) {
+      parent.splice(idx, 1)
+      removed++
+    }
+  }
+  return removed
+}
+
 function findParentArray(root, target) {
   let found = null
   const walk = (el) => {
