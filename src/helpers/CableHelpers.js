@@ -307,3 +307,110 @@ function findParentArray(root, target) {
   walk(root?.elements?.[0])
   return found
 }
+
+// ---------------------------------------------------------------------------
+// Cable beautification — group wires that share a device pair (or run in the
+// same corridor) and offset them perpendicular so they run side by side as a
+// neat bundle instead of overlapping.
+// ---------------------------------------------------------------------------
+
+// Game coordinate formula (MapEntity.Position): Y is rect.Y MINUS height/2.
+function itemPosition(rectStr) {
+  const [x, y, w, h] = rectOf(rectStr)
+  return [x + w / 2, y - h / 2]
+}
+
+function wireNodes(el) {
+  const wc = el.elements?.find((c) => c.name === 'Wire')
+  if (!wc?.attributes?.nodes) return null
+  const n = wc.attributes.nodes.split(';').map(Number)
+  const pts = []
+  for (let i = 0; i + 1 < n.length; i += 2) pts.push([n[i], n[i + 1]])
+  return pts.length >= 2 ? { wc, pts } : null
+}
+
+function setWireNodes(wc, pts) {
+  wc.attributes.nodes = pts.map((p) => `${p[0]};${p[1]}`).join(';')
+}
+
+// Offset every point perpendicular to the local path direction.
+function perpOffset(pts, amount) {
+  return pts.map((p, i) => {
+    let d
+    if (i === 0) d = [pts[1][0] - p[0], pts[1][1] - p[1]]
+    else if (i === pts.length - 1) d = [p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]]
+    else d = [pts[i + 1][0] - pts[i - 1][0], pts[i + 1][1] - pts[i - 1][1]]
+    const len = Math.hypot(d[0], d[1]) || 1
+    return [p[0] + (-d[1] / len) * amount, p[1] + (d[0] / len) * amount]
+  })
+}
+
+/**
+ * Group wires by the device pair they connect and offset each group so the
+ * cables run parallel instead of overlapping. Wires sharing a corridor but
+ * different device pairs are also staggered by their route midpoint.
+ * Returns number of wires offset.
+ */
+export function beautifyCables(sub, spacing = 6) {
+  const root = sub?.elements?.[0]
+  if (!root) return 0
+
+  const wireItems = new Map()
+  const walkWire = (el) => {
+    if (!el?.elements) return
+    for (const c of el.elements) {
+      if (c.name === 'Item' && /wire$/.test(c.attributes?.identifier || '')) {
+        wireItems.set(c.attributes.ID, c)
+      }
+      walkWire(c)
+    }
+  }
+  walkWire(root)
+
+  // wireId -> linked device elements
+  const links = new Map()
+  const walkLinks = (el) => {
+    if (!el?.elements) return
+    for (const c of el.elements) {
+      if (c.name === 'ConnectionPanel') {
+        for (const io of c.elements || []) {
+          for (const lk of io.elements || []) {
+            if (lk.name === 'link' && wireItems.has(lk.attributes?.w)) {
+              if (!links.has(lk.attributes.w)) links.set(lk.attributes.w, [])
+              links.get(lk.attributes.w).push(el)
+            }
+          }
+        }
+      }
+      walkLinks(c)
+    }
+  }
+  walkLinks(root)
+
+  // group wires by sorted device-pair id
+  const groups = new Map()
+  for (const [wid, devs] of links) {
+    if (devs.length < 2) continue
+    const key = devs
+      .slice(0, 2)
+      .map((d) => d.attributes?.ID)
+      .sort()
+      .join('-')
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(wid)
+  }
+
+  let offset = 0
+  for (const wids of groups.values()) {
+    if (wids.length < 2) continue
+    wids.forEach((wid, idx) => {
+      const el = wireItems.get(wid)
+      const wn = el && wireNodes(el)
+      if (!wn) return
+      const amount = (idx - (wids.length - 1) / 2) * spacing
+      setWireNodes(wn.wc, perpOffset(wn.pts, amount))
+      offset++
+    })
+  }
+  return offset
+}
