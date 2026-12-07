@@ -48,7 +48,7 @@
         ></v-checkbox>
         <v-checkbox
           v-model="beautify"
-          label="Beautify: bundle cables running together"
+          label="Beautify: bundle cables tight side-by-side"
           hide-details
           density="compact"
           class="mx-2"

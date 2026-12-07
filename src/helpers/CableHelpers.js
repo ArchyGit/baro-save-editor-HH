@@ -386,7 +386,7 @@ function reorthogonalize(pts) {
  * different device pairs are also staggered by their route midpoint.
  * Returns number of wires offset.
  */
-export function beautifyCables(sub, spacing = 6) {
+export function beautifyCables(sub, spacing = 2) {
   const root = sub?.elements?.[0]
   if (!root) return 0
 
