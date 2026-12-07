@@ -386,7 +386,7 @@ function reorthogonalize(pts) {
  * different device pairs are also staggered by their route midpoint.
  * Returns number of wires offset.
  */
-export function beautifyCables(sub, spacing = 2) {
+export function beautifyCables(sub, spacing = 6) {
   const root = sub?.elements?.[0]
   if (!root) return 0
 
@@ -599,7 +599,7 @@ export function manhattanRouteCables(sub) {
   const hy0 = Math.min(...structRects.map((s) => s[1]))
   const hx1 = Math.max(...structRects.map((s) => s[0] + s[2]))
   const hy1 = Math.max(...structRects.map((s) => s[1] + s[3]))
-  const MARGIN = 8
+  const MARGIN = 2
   const inBounds = (x, y) =>
     x >= hx0 - MARGIN && x <= hx1 + MARGIN && y >= hy0 - MARGIN && y <= hy1 + MARGIN
   const outsideCount = (p) => {
@@ -622,6 +622,17 @@ export function manhattanRouteCables(sub) {
     return TURRET_PAT.some((t) => ident.includes(t))
   }
 
+  // hull corridor helper: find a y-line that is mostly over hull between two x values
+  const corridorScore = (y, xStart, xEnd) => {
+    const steps = 50
+    let overCount = 0
+    for (let i = 0; i <= steps; i++) {
+      const x = xStart + ((xEnd - xStart) * i) / steps
+      if (over(x, y)) overCount++
+    }
+    return overCount / (steps + 1)
+  }
+
   const manhattan = (c1, c2) => {
     const [x1, y1] = c1
     const [x2, y2] = c2
@@ -633,6 +644,25 @@ export function manhattanRouteCables(sub) {
       [c1, [mx, y1], [mx, y2], c2],
       [c1, [x1, my], [x2, my], c2],
     ]
+    // for long spans, add a corridor-based route that travels along a hull row
+    const dist = Math.hypot(x2 - x1, y2 - y1)
+    if (dist > 200) {
+      const xLo = Math.min(x1, x2)
+      const xHi = Math.max(x1, x2)
+      const yCandidates = [y1, y2, (y1 + y2) / 2, y1 + (y2 - y1) * 0.3, y1 + (y2 - y1) * 0.7]
+      let bestY = y1
+      let bestScore = -1
+      for (const cy of yCandidates) {
+        const s = corridorScore(cy, xLo, xHi)
+        if (s > bestScore) {
+          bestScore = s
+          bestY = cy
+        }
+      }
+      if (bestScore > 0.5) {
+        candidates.push([c1, [x1, bestY], [x2, bestY], c2])
+      }
+    }
     const air = (p) => {
       let ac = 0
       for (let i = 0; i < p.length - 1; i++) if (!segClear(p[i], p[i + 1])) ac++
