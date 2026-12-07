@@ -367,50 +367,135 @@ export function beautifyCables(sub, spacing = 6) {
   }
   walkWire(root)
 
-  // wireId -> linked device elements
-  const links = new Map()
-  const walkLinks = (el) => {
-    if (!el?.elements) return
-    for (const c of el.elements) {
-      if (c.name === 'ConnectionPanel') {
-        for (const io of c.elements || []) {
-          for (const lk of io.elements || []) {
-            if (lk.name === 'link' && wireItems.has(lk.attributes?.w)) {
-              if (!links.has(lk.attributes.w)) links.set(lk.attributes.w, [])
-              links.get(lk.attributes.w).push(el)
+  // Collect parsed wire paths
+  const parsed = new Map() // wid -> { wc, pts }
+  for (const [wid, el] of wireItems) {
+    const wn = wireNodes(el)
+    if (wn) parsed.set(wid, wn)
+  }
+  const wids = [...parsed.keys()]
+  if (wids.length < 2) return 0
+
+  // Sample each path into points for corridor detection
+  const samplePath = (pts, step = 10) => {
+    const out = []
+    for (let i = 0; i < pts.length - 1; i++) {
+      const d = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1])
+      const n = Math.max(1, Math.round(d / step))
+      for (let j = 0; j < n; j++) {
+        const t = j / n
+        out.push([
+          pts[i][0] + (pts[i + 1][0] - pts[i][0]) * t,
+          pts[i][1] + (pts[i + 1][1] - pts[i][1]) * t,
+        ])
+      }
+    }
+    if (pts.length) out.push(pts[pts.length - 1])
+    return out
+  }
+  const samples = new Map()
+  for (const wid of wids) samples.set(wid, samplePath(parsed.get(wid).pts))
+
+  // Spatial grid for fast neighbor queries
+  const CELL = 20
+  const buildGrid = (pts) => {
+    const grid = new Map()
+    pts.forEach((p, idx) => {
+      const key = `${Math.floor(p[0] / CELL)},${Math.floor(p[1] / CELL)}`
+      if (!grid.has(key)) grid.set(key, [])
+      grid.get(key).push([idx, p])
+    })
+    return grid
+  }
+  const grids = new Map()
+  for (const wid of wids) grids.set(wid, buildGrid(samples.get(wid)))
+
+  // Fraction of s1 sample points that have a neighbor in grid2 within threshold
+  const sharedFraction = (s1, grid2, threshold = 12) => {
+    let cnt = 0
+    for (const p of s1) {
+      const gx = Math.floor(p[0] / CELL)
+      const gy = Math.floor(p[1] / CELL)
+      let found = false
+      for (let dx = -1; dx <= 1 && !found; dx++) {
+        for (let dy = -1; dy <= 1 && !found; dy++) {
+          const cell = grid2.get(`${gx + dx},${gy + dy}`)
+          if (!cell) continue
+          for (const [, q] of cell) {
+            if (Math.hypot(p[0] - q[0], p[1] - q[1]) < threshold) {
+              found = true
+              break
             }
           }
         }
       }
-      walkLinks(c)
+      if (found) cnt++
+    }
+    return s1.length ? cnt / s1.length : 0
+  }
+
+  // Union-find over corridor-sharing wires
+  const parent = new Map(wids.map((w) => [w, w]))
+  const find = (x) => {
+    while (parent.get(x) !== x) {
+      parent.set(x, parent.get(parent.get(x)))
+      x = parent.get(x)
+    }
+    return x
+  }
+  const union = (a, b) => {
+    const ra = find(a)
+    const rb = find(b)
+    if (ra !== rb) parent.set(ra, rb)
+  }
+  for (let i = 0; i < wids.length; i++) {
+    for (let j = i + 1; j < wids.length; j++) {
+      const w1 = wids[i]
+      const w2 = wids[j]
+      const f1 = sharedFraction(samples.get(w1), grids.get(w2))
+      const f2 = sharedFraction(samples.get(w2), grids.get(w1))
+      if (Math.min(f1, f2) > 0.5) union(w1, w2)
     }
   }
-  walkLinks(root)
 
-  // group wires by sorted device-pair id
-  const groups = new Map()
-  for (const [wid, devs] of links) {
-    if (devs.length < 2) continue
-    const key = devs
-      .slice(0, 2)
-      .map((d) => d.attributes?.ID)
-      .sort()
-      .join('-')
-    if (!groups.has(key)) groups.set(key, [])
-    groups.get(key).push(wid)
+  // Group into corridors
+  const components = new Map()
+  for (const w of wids) {
+    const r = find(w)
+    if (!components.has(r)) components.set(r, [])
+    components.get(r).push(w)
   }
 
-  let offset = 0
-  for (const wids of groups.values()) {
-    if (wids.length < 2) continue
-    wids.forEach((wid, idx) => {
-      const el = wireItems.get(wid)
-      const wn = el && wireNodes(el)
-      if (!wn) return
-      const amount = (idx - (wids.length - 1) / 2) * spacing
-      setWireNodes(wn.wc, perpOffset(wn.pts, amount))
-      offset++
+  // Offset interior points perpendicular, keeping endpoints fixed
+  const perpKeepEnds = (pts, amount) => {
+    const out = [pts[0]]
+    for (let i = 1; i < pts.length - 1; i++) {
+      const p = pts[i]
+      const dx = pts[i + 1][0] - pts[i - 1][0]
+      const dy = pts[i + 1][1] - pts[i - 1][1]
+      const len = Math.hypot(dx, dy) || 1
+      out.push([p[0] + (-dy / len) * amount, p[1] + (dx / len) * amount])
+    }
+    out.push(pts[pts.length - 1])
+    return out
+  }
+
+  let bundled = 0
+  for (const comp of components.values()) {
+    if (comp.length < 2) continue
+    // stable order by first point
+    comp.sort((a, b) => {
+      const pa = parsed.get(a).pts[0]
+      const pb = parsed.get(b).pts[0]
+      return pa[0] - pb[0] || pa[1] - pb[1]
+    })
+    const n = comp.length
+    comp.forEach((wid, idx) => {
+      const { wc, pts } = parsed.get(wid)
+      const amount = (idx - (n - 1) / 2) * spacing
+      setWireNodes(wc, perpKeepEnds(pts, amount))
+      bundled++
     })
   }
-  return offset
+  return bundled
 }

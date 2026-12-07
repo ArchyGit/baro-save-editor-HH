@@ -48,7 +48,7 @@
         ></v-checkbox>
         <v-checkbox
           v-model="beautify"
-          label="Beautify: group cables side by side"
+          label="Beautify: bundle cables running together"
           hide-details
           density="compact"
           class="mx-2"
@@ -171,7 +171,7 @@ export default {
       }
       if (this.beautify) {
         const n = beautifyCables(this.sub)
-        parts.push(`bundled ${n} cables side by side`)
+        parts.push(`bundled ${n} cables into corridors`)
       }
       this.stats = null
       this.$store.dispatch('showAlert', {
