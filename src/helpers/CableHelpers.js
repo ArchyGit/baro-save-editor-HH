@@ -525,12 +525,393 @@ export function beautifyCables(sub, spacing = 6) {
   return bundled
 }
 
+// ---------------------------------------------------------------------------
+// Hull geometry (ported from the verified Python fixer).
+//
+// Coordinate fact (measured from real subs): world +Y is UP. Structure rect
+// (x, y, w, h) covers world y .. y+h. The outer hull plating (identifiers
+// containing shella/sshell/shell*) forms, per world column, a sorted list of
+// closed y-intervals; the gaps BETWEEN consecutive intervals are the sealed
+// interior volumes. Plating intervals that contain a wired device center are
+// interior too (big hull segments embed lower decks / ceiling shelves).
+// ---------------------------------------------------------------------------
+
+const SHELL_PAT = ['shella', 'sshell', 'shellb', 'shellc', 'shellacap']
+const BG_PAT = ['opbg', 'bgpanel', 'bg', 'decal', 'graffiti', 'ruin', 'finadeco',
+  'finapatch', 'finabelt', 'label', 'shop_', 'ventduct', 'ventpipe', 'ventconnector',
+  'ventlarge', 'ventfan', 'cableholder', 'platform', 'slopeback', 'decowire',
+  'roughbg', 'opdeco', 'bwbc', 'largehorizontalback']
+const EXTERNAL_PAT = ['coilgun', 'depthchargetube']
+const TURRET_PAT = ['turrethardpoint', 'chaingun', 'coilgun', 'stungun', 'shotgun',
+  'howitzer', 'mortar', 'rocketlauncher', 'torpedolauncher', 'pulselaser']
+
+const isShellIdent = (ident) => {
+  const i = (ident || '').toLowerCase()
+  return SHELL_PAT.some((p) => i.includes(p))
+}
+const isBgIdent = (ident) => {
+  const i = (ident || '').toLowerCase().replace(/ /g, '')
+  return BG_PAT.some((p) => i.includes(p))
+}
+const isTurretIdent = (ident) => {
+  const i = (ident || '').toLowerCase()
+  return TURRET_PAT.some((t) => i.includes(t))
+}
+
+function buildHull(sub) {
+  const root = sub?.elements?.[0]
+  const shell = []
+  const per = new Map() // column -> merged plating intervals
+  if (!root) return null
+  const walk = (el) => {
+    if (!el?.elements) return
+    for (const c of el.elements) {
+      if (c.name === 'Structure' && c.attributes?.rect) {
+        const [x, y, w, h] = rectOf(c.attributes.rect)
+        if (isShellIdent(c.attributes.identifier)) {
+          shell.push([x, y, w, h])
+          for (let cx = Math.floor(x); cx <= Math.floor(x + w); cx++) {
+            if (!per.has(cx)) per.set(cx, [])
+            per.get(cx).push([y, y + h])
+          }
+        }
+      }
+      walk(c)
+    }
+  }
+  walk(root)
+  if (!shell.length) return null
+  // merge touching/overlapping intervals per column
+  for (const [cx, ivs] of per) {
+    ivs.sort((a, b) => a[0] - b[0])
+    const merged = []
+    for (const [a, b] of ivs) {
+      if (merged.length && a <= merged[merged.length - 1][1] + 2) {
+        merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], b)
+      } else merged.push([a, b])
+    }
+    per.set(cx, merged)
+  }
+  const xs = [...per.keys()]
+  const x0 = Math.min(...xs)
+  const x1 = Math.max(...xs)
+  // columns with >=2 intervals define real interior bands (gaps between plating)
+  const bands = new Map()
+  const good = []
+  for (const [cx, ivs] of per) {
+    if (ivs.length < 2) continue
+    good.push(cx)
+    const gaps = []
+    for (let i = 0; i < ivs.length - 1; i++) {
+      const lo = ivs[i][1] + 6
+      const hi = ivs[i + 1][0] - 6
+      if (hi - lo >= 24) gaps.push([lo, hi])
+    }
+    bands.set(cx, gaps)
+  }
+  good.sort((a, b) => a - b)
+
+  // plating intervals containing a wired device center are interior (embedded decks)
+  const extra = new Set()
+  const devPts = []
+  const walkItems = (el) => {
+    if (!el?.elements) return
+    for (const c of el.elements) {
+      if (c.name === 'Item' && c.attributes?.rect) {
+        const ident = c.attributes.identifier || ''
+        if (!ident.endsWith('wire')) devPts.push(itemPosition(c.attributes.rect))
+      }
+      walkItems(c)
+    }
+  }
+  walkItems(root)
+  for (const [cx, ivs] of per) {
+    for (const [lo, hi] of ivs) {
+      for (const [dx, dy] of devPts) {
+        if (cx === Math.floor(dx) && lo - 30 <= dy && dy <= hi + 30) {
+          extra.add(`${cx},${lo},${hi}`)
+          break
+        }
+      }
+    }
+  }
+
+  const cache = new Map()
+  const nearestCols = (cx, reach = 160) => {
+    let lo = 0
+    let hi = good.length - 1
+    let idx = good.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (good[mid] < cx) lo = mid + 1
+      else hi = mid
+    }
+    idx = lo
+    const res = []
+    if (idx - 1 >= 0 && Math.abs(good[idx - 1] - cx) <= reach) res.push(good[idx - 1])
+    if (idx < good.length && Math.abs(good[idx] - cx) <= reach) res.push(good[idx])
+    return res
+  }
+  const bandsAt = (x) => {
+    const cx = Math.floor(x)
+    if (cache.has(cx)) return cache.get(cx)
+    let gaps = bands.get(cx)
+    if (!gaps) {
+      gaps = []
+      for (const c of nearestCols(cx)) {
+        for (const [lo, hi] of bands.get(c) || []) {
+          if (gaps.length && lo <= gaps[gaps.length - 1][1] + 40 && hi >= gaps[gaps.length - 1][0] - 40) {
+            gaps[gaps.length - 1] = [Math.min(gaps[gaps.length - 1][0], lo), Math.max(gaps[gaps.length - 1][1], hi)]
+          } else gaps.push([lo, hi])
+        }
+      }
+    }
+    cache.set(cx, gaps)
+    return gaps
+  }
+  const inside = (x, y) => {
+    if (x < x0 - 4 || x > x1 + 4) return false
+    const cx = Math.floor(x)
+    for (const [lo, hi] of bandsAt(x)) if (y >= lo && y <= hi) return true
+    for (const key of extra) {
+      const [ecx, lo, hi] = key.split(',').map(Number)
+      if (Math.abs(ecx - cx) <= 8 && y >= lo - 24 && y <= hi + 24) return true
+    }
+    return false
+  }
+  const boundY = (x, deviceY) => {
+    let ivs = per.get(Math.floor(x))
+    if (!ivs) {
+      for (let d = 1; d < 80; d++) {
+        ivs = per.get(Math.floor(x) + d) || per.get(Math.floor(x) - d)
+        if (ivs) break
+      }
+    }
+    if (!ivs || !ivs.length) return deviceY
+    if (deviceY < ivs[0][0]) return ivs[0][0]
+    if (deviceY > ivs[ivs.length - 1][1]) return ivs[ivs.length - 1][1]
+    return deviceY
+  }
+  return { inside, boundY, per, x0, x1, devPts }
+}
+
+/**
+ * Route every wire with >=2 device links: Manhattan L/Z routes confined to the
+ * sealed interior (shell-plating band gaps + embedded-deck allowances), A*
+ * fallback on an 8px grid, and boundary-hugging stubs for genuinely external
+ * mounts (coilgun, depth charge tube). Diagonals are eliminated; bundled
+ * offsets are smoothed of redundant collinear points.
+ * Returns { routed, astar, stubs, failed }.
+ */
+export function routeCablesInsideHull(sub) {
+  const root = sub?.elements?.[0]
+  if (!root) return { routed: 0, astar: 0, stubs: 0, failed: 0 }
+  const hull = buildHull(sub)
+  if (!hull) return { routed: 0, astar: 0, stubs: 0, failed: 0 }
+
+  const { wireItems, links } = collectWireLinks(sub)
+  const CELL = 8
+  // allowed-cell mask: interior band gaps + device capsules (CAP_R=42)
+  const CAP_R = 42
+  const mask = new Set()
+  let gyMin = Infinity
+  let gyMax = -Infinity
+  for (const [dx, dy] of hull.devPts) {
+    gyMin = Math.min(gyMin, dy)
+    gyMax = Math.max(gyMax, dy)
+  }
+  for (let gx = Math.floor(hull.x0 / CELL); gx <= Math.floor(hull.x1 / CELL); gx++) {
+    for (let gy = Math.floor(gyMin / CELL) - 8; gy <= Math.floor(gyMax / CELL) + 8; gy++) {
+      const wx = gx * CELL + CELL / 2
+      const wy = gy * CELL + CELL / 2
+      if (hull.inside(wx, wy)) {
+        mask.add(`${gx},${gy}`)
+        continue
+      }
+      for (const [cx, cy] of hull.devPts) {
+        if (Math.abs(wx - cx) <= CAP_R && Math.abs(wy - cy) <= CAP_R) {
+          mask.add(`${gx},${gy}`)
+          break
+        }
+      }
+    }
+  }
+  const allowed = (x, y) => mask.has(`${Math.floor(x / CELL)},${Math.floor(y / CELL)}`)
+  const segOk = (p1, p2, steps = 40) => {
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps
+      if (!allowed(p1[0] + (p2[0] - p1[0]) * t, p1[1] + (p2[1] - p1[1]) * t)) return false
+    }
+    return true
+  }
+
+  const routeLzl = (c1, c2) => {
+    const [x1, y1] = c1
+    const [x2, y2] = c2
+    const my = (y1 + y2) / 2
+    const cands = [[c1, [x2, y1], c2], [c1, [x1, y2], c2], [c1, [x1, my], [x2, my], c2]]
+    const bad = (p) => {
+      let n = 0
+      for (let i = 0; i < p.length - 1; i++) if (!segOk(p[i], p[i + 1])) n++
+      return n
+    }
+    cands.sort((a, b) => bad(a) - bad(b))
+    return bad(cands[0]) === 0 ? cands[0] : null
+  }
+
+  const nearAllowed = (p) => {
+    if (allowed(p[0], p[1])) return p
+    for (let r = CELL; r <= 240; r += CELL) {
+      for (let dx = -r; dx <= r; dx += CELL) {
+        for (const q of [[p[0] + dx, p[1] + r], [p[0] + dx, p[1] - r]]) {
+          if (allowed(q[0], q[1])) return q
+        }
+      }
+      for (let dy = -r + CELL; dy < r; dy += CELL) {
+        for (const q of [[p[0] + r, p[1] + dy], [p[0] - r, p[1] + dy]]) {
+          if (allowed(q[0], q[1])) return q
+        }
+      }
+    }
+    return null
+  }
+
+  const astar = (c1, c2) => {
+    const s = nearAllowed(c1)
+    const g = nearAllowed(c2)
+    if (!s || !g) return null
+    const sc = [Math.floor(s[0] / CELL), Math.floor(s[1] / CELL)]
+    const gc = [Math.floor(g[0] / CELL), Math.floor(g[1] / CELL)]
+    const key = (c) => `${c[0]},${c[1]}`
+    const open = [[0, sc]]
+    const came = new Map()
+    const gs = new Map([[key(sc), 0]])
+    while (open.length) {
+      // simple binary-less priority: pick min f (fine for sub-sized grids)
+      let bi = 0
+      for (let i = 1; i < open.length; i++) if (open[i][0] < open[bi][0]) bi = i
+      const [, cur] = open.splice(bi, 1)[0]
+      const ck = key(cur)
+      if (cur[0] === gc[0] && cur[1] === gc[1]) {
+        const path = [cur]
+        let k = ck
+        while (came.has(k)) {
+          const [px, py] = came.get(k).split(',').map(Number)
+          path.unshift([px, py])
+          k = `${px},${py}`
+        }
+        return path
+      }
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nxt = [cur[0] + dx, cur[1] + dy]
+        const nk = key(nxt)
+        if (!mask.has(nk)) continue
+        const step = 1 + (dy !== 0 ? 3 : 0) // prefer horizontal travel
+        const ng = (gs.get(ck) ?? Infinity) + step
+        if (ng < (gs.get(nk) ?? Infinity)) {
+          gs.set(nk, ng)
+          came.set(nk, ck)
+          open.push([ng + Math.abs(nxt[0] - gc[0]) + Math.abs(nxt[1] - gc[1]), nxt])
+        }
+      }
+    }
+    return null
+  }
+
+  const cellPathToPts = (c1, c2, path) => {
+    const pts = [c1]
+    for (let i = 1; i < path.length - 1; i++) {
+      pts.push([path[i][0] * CELL + CELL / 2, path[i][1] * CELL + CELL / 2])
+    }
+    pts.push(c2)
+    const out = [pts[0]]
+    for (let i = 1; i < pts.length - 1; i++) {
+      const dx1 = pts[i][0] - pts[i - 1][0]
+      const dy1 = pts[i][1] - pts[i - 1][1]
+      const dx2 = pts[i + 1][0] - pts[i][0]
+      const dy2 = pts[i + 1][1] - pts[i][1]
+      if ((dx1 === 0) !== (dx2 === 0) || (dy1 === 0) !== (dy2 === 0)) out.push(pts[i])
+    }
+    out.push(pts[pts.length - 1])
+    return reorthogonalize(out)
+  }
+
+  let routed = 0
+  let astarN = 0
+  let stubs = 0
+  let failed = 0
+  for (const [wid, wireEl] of wireItems) {
+    const devs = links.get(wid) || []
+    if (devs.length < 2) continue
+    const wn = wireNodes(wireEl)
+    if (!wn) continue
+    const p1 = itemPosition(devs[0].devEl.attributes.rect)
+    const p2 = itemPosition(devs[1].devEl.attributes.rect)
+    const i1 = (devs[0].devEl.attributes.identifier || '').toLowerCase()
+    const i2 = (devs[1].devEl.attributes.identifier || '').toLowerCase()
+    const ext1 = EXTERNAL_PAT.some((p) => i1.includes(p)) || !hull.inside(p1[0], p1[1])
+    const ext2 = EXTERNAL_PAT.some((p) => i2.includes(p)) || !hull.inside(p2[0], p2[1])
+    if (ext1 || ext2) {
+      // boundary-hugging stub: horizontal run at the plating edge, minimal water
+      const [ext, ins] = ext1 ? [p1, p2] : [p2, p1]
+      const by = hull.boundY(ext[0], ext[1])
+      const stub = [ins, [ins[0], by], [ext[0], by], ext]
+      const simp = [stub[0]]
+      for (const p of stub.slice(1)) {
+        if (Math.abs(p[0] - simp[simp.length - 1][0]) > 0.5 || Math.abs(p[1] - simp[simp.length - 1][1]) > 0.5) {
+          simp.push(p)
+        }
+      }
+      setWireNodes(wn.wc, simp)
+      stubs++
+      continue
+    }
+    const lzl = routeLzl(p1, p2)
+    if (lzl) {
+      setWireNodes(wn.wc, lzl)
+      routed++
+      continue
+    }
+    const path = astar(p1, p2)
+    if (path) {
+      setWireNodes(wn.wc, cellPathToPts(p1, p2, path))
+      astarN++
+    } else {
+      failed++
+    }
+  }
+
+  // smooth redundant collinear points left by bundling offsets
+  const cleanCollinear = (pts) => {
+    const res = [pts[0]]
+    for (let i = 1; i < pts.length - 1; i++) {
+      const a = res[res.length - 1]
+      const b = pts[i]
+      const c = pts[i + 1]
+      if (Math.abs(a[0] - b[0]) < 0.5 && Math.abs(b[0] - c[0]) < 0.5) continue
+      if (Math.abs(a[1] - b[1]) < 0.5 && Math.abs(b[1] - c[1]) < 0.5) continue
+      res.push(b)
+    }
+    res.push(pts[pts.length - 1])
+    return res
+  }
+  for (const [, wireEl] of wireItems) {
+    const wn = wireNodes(wireEl)
+    if (!wn) continue
+    setWireNodes(wn.wc, cleanCollinear(wn.pts))
+  }
+  return { routed, astar: astarN, stubs, failed }
+}
+
 /**
  * Manhattan-route every wire so cables only run horizontally/vertically and
  * turn at strict 90-degree angles. For each wire with >=2 device links, the
  * path is rebuilt as an L (one bend) or Z (two bends), choosing the variant
  * with fewest segments that stay over the hull. Endpoints land on the device
  * positions (game formula: x + w/2, y - h/2). Returns number of wires routed.
+ *
+ * @deprecated kept for reference; use routeCablesInsideHull which confines
+ * routing to the sealed interior measured from the hull plating.
  */
 export function manhattanRouteCables(sub) {
   const root = sub?.elements?.[0]

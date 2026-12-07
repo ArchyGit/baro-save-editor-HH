@@ -75,7 +75,7 @@
 </template>
 
 <script>
-import { analyzeWires, fixOrphanedCables, repositionWireItems, removeUnlinkedWireItems, beautifyCables, manhattanRouteCables } from '@/helpers/CableHelpers'
+import { analyzeWires, fixOrphanedCables, repositionWireItems, removeUnlinkedWireItems, beautifyCables, routeCablesInsideHull } from '@/helpers/CableHelpers'
 
 export default {
   data() {
@@ -178,8 +178,8 @@ export default {
         if (skipped) parts.push(`${skipped} skipped (fewer than 2 links)`)
       }
       if (this.manhattan) {
-        const n = manhattanRouteCables(this.sub)
-        parts.push(`manhattan-routed ${n} cables`)
+        const r = routeCablesInsideHull(this.sub)
+        parts.push(`routed ${r.routed + r.astar} cables inside hull (${r.stubs} external stubs, ${r.failed} failed)`)
       }
       if (this.beautify) {
         const n = beautifyCables(this.sub)
