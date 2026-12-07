@@ -249,11 +249,13 @@ export function repositionWireItems(sub) {
 export function removeUnlinkedWireItems(sub, minLinks = 2) {
   const root = sub?.elements?.[0]
   if (!root) return 0
+  const turretWires = sub.__turretWireIds || new Set()
   const wireItems = new Map()
   const walkWire = (el) => {
     if (!el?.elements) return
     for (const c of el.elements) {
       if (c.name === 'Item' && /wire$/.test(c.attributes?.identifier || '')) {
+        if (turretWires.has(c.attributes.ID)) continue // turret cables stay put
         wireItems.set(c.attributes.ID, c)
       }
       walkWire(c)
@@ -388,11 +390,13 @@ export function beautifyCables(sub, spacing = 6) {
   const root = sub?.elements?.[0]
   if (!root) return 0
 
+  const turretWires = sub.__turretWireIds || new Set()
   const wireItems = new Map()
   const walkWire = (el) => {
     if (!el?.elements) return
     for (const c of el.elements) {
       if (c.name === 'Item' && /wire$/.test(c.attributes?.identifier || '')) {
+        if (turretWires.has(c.attributes.ID)) continue // turret cables stay put
         wireItems.set(c.attributes.ID, c)
       }
       walkWire(c)
@@ -557,11 +561,13 @@ export function manhattanRouteCables(sub) {
     return true
   }
 
+  const turretWires = sub.__turretWireIds || new Set()
   const wireItems = new Map()
   const walkWire = (el) => {
     if (!el?.elements) return
     for (const c of el.elements) {
       if (c.name === 'Item' && /wire$/.test(c.attributes?.identifier || '')) {
+        if (turretWires.has(c.attributes.ID)) continue // turret cables stay put
         wireItems.set(c.attributes.ID, c)
       }
       walkWire(c)
@@ -588,6 +594,34 @@ export function manhattanRouteCables(sub) {
   }
   walkLinks(root)
 
+  // hull bounding box for bounds-preference
+  const hx0 = Math.min(...structRects.map((s) => s[0]))
+  const hy0 = Math.min(...structRects.map((s) => s[1]))
+  const hx1 = Math.max(...structRects.map((s) => s[0] + s[2]))
+  const hy1 = Math.max(...structRects.map((s) => s[1] + s[3]))
+  const MARGIN = 8
+  const inBounds = (x, y) =>
+    x >= hx0 - MARGIN && x <= hx1 + MARGIN && y >= hy0 - MARGIN && y <= hy1 + MARGIN
+  const outsideCount = (p) => {
+    let cnt = 0
+    for (let i = 0; i < p.length - 1; i++) {
+      for (let t = 0; t <= 10; t++) {
+        const tt = t / 10
+        if (!inBounds(p[i][0] + (p[i + 1][0] - p[i][0]) * tt, p[i][1] + (p[i + 1][1] - p[i][1]) * tt)) {
+          cnt++
+          break
+        }
+      }
+    }
+    return cnt
+  }
+
+  const TURRET_PAT = ['turrethardpoint', 'chaingun', 'coilgun', 'stungun', 'shotgun', 'howitzer', 'mortar', 'rocketlauncher', 'torpedolauncher']
+  const isTurret = (item) => {
+    const ident = (item.attributes?.identifier || '').toLowerCase()
+    return TURRET_PAT.some((t) => ident.includes(t))
+  }
+
   const manhattan = (c1, c2) => {
     const [x1, y1] = c1
     const [x2, y2] = c2
@@ -604,11 +638,15 @@ export function manhattanRouteCables(sub) {
       for (let i = 0; i < p.length - 1; i++) if (!segClear(p[i], p[i + 1])) ac++
       return ac
     }
-    candidates.sort((a, b) => a.length - b.length || air(a) - air(b))
+    // prefer paths that stay inside hull bounds, then fewest segments, then least air
+    candidates.sort(
+      (a, b) => outsideCount(a) - outsideCount(b) || a.length - b.length || air(a) - air(b)
+    )
     return candidates[0]
   }
 
   let routed = 0
+  const turretWireIds = new Set()
   for (const [wid, wireEl] of wireItems) {
     const devs = links.get(wid) || []
     if (devs.length < 2) continue
@@ -617,7 +655,10 @@ export function manhattanRouteCables(sub) {
     const p1 = itemPosition(devs[0].attributes.rect)
     const p2 = itemPosition(devs[1].attributes.rect)
     setWireNodes(wn.wc, manhattan(p1, p2))
+    if (devs.some(isTurret)) turretWireIds.add(wid)
     routed++
   }
+  // stash turret wire ids so beautifyCables can skip them
+  sub.__turretWireIds = turretWireIds
   return routed
 }
