@@ -20,6 +20,9 @@
         <WireHider></WireHider>
       </v-col>
       <v-col>
+        <CableFixer></CableFixer>
+      </v-col>
+      <v-col>
         <ScriptRunner></ScriptRunner>
       </v-col>
       <v-col>
@@ -38,6 +41,7 @@ import ScriptRunner from '@/components/ScriptRunner.vue'
 import ShuttleExporter from '@/components/ShuttleExporter.vue'
 import SubDataBar from '@/components/SubDataBar.vue'
 import WireHider from '@/components/WireHider.vue'
+import CableFixer from '@/components/CableFixer.vue'
 
 export default {
   name: 'SubTools',
@@ -51,6 +55,7 @@ export default {
     ShuttleExporter,
     SubDataBar,
     WireHider,
+    CableFixer,
   },
 }
 </script>

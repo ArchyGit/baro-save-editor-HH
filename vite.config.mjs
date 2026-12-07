@@ -9,7 +9,7 @@ import { VitePWA } from 'vite-plugin-pwa'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 const config = ({
-  base: '/baro-save-editor-HH/',
+  base: '/baro-save-editor-HH-test/',
   plugins: [
     vue(),
     vuetify(),
