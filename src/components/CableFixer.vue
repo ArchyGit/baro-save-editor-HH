@@ -53,6 +53,13 @@
           density="compact"
           class="mx-2"
         ></v-checkbox>
+        <v-checkbox
+          v-model="manhattan"
+          label="Manhattan: 90-degree-only routing"
+          hide-details
+          density="compact"
+          class="mx-2"
+        ></v-checkbox>
       </div>
       <v-btn @click="applyFixes" variant="outlined" color="success" class="mt-2" :disabled="!subLoaded">
         Apply
@@ -68,7 +75,7 @@
 </template>
 
 <script>
-import { analyzeWires, fixOrphanedCables, repositionWireItems, removeUnlinkedWireItems, beautifyCables } from '@/helpers/CableHelpers'
+import { analyzeWires, fixOrphanedCables, repositionWireItems, removeUnlinkedWireItems, beautifyCables, manhattanRouteCables } from '@/helpers/CableHelpers'
 
 export default {
   data() {
@@ -79,6 +86,7 @@ export default {
       removeUnlinked: false,
       repositionItems: true,
       beautify: false,
+      manhattan: false,
     }
   },
   computed: {
@@ -168,6 +176,10 @@ export default {
         const { repositioned, skipped } = repositionWireItems(this.sub)
         parts.push(`repositioned ${repositioned} wire items`)
         if (skipped) parts.push(`${skipped} skipped (fewer than 2 links)`)
+      }
+      if (this.manhattan) {
+        const n = manhattanRouteCables(this.sub)
+        parts.push(`manhattan-routed ${n} cables`)
       }
       if (this.beautify) {
         const n = beautifyCables(this.sub)

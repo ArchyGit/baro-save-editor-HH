@@ -345,6 +345,39 @@ function perpOffset(pts, amount) {
   })
 }
 
+// Offset interior points along the axis perpendicular to the local run, so
+// horizontal segments shift in Y and vertical segments shift in X. Keeps the
+// path Manhattan (axis-aligned). Endpoints are preserved.
+function orthOffset(pts, amount) {
+  const out = [pts[0]]
+  for (let i = 1; i < pts.length - 1; i++) {
+    const p = pts[i]
+    const prev = pts[i - 1]
+    const nxt = pts[i + 1]
+    const dx = nxt[0] - prev[0]
+    const dy = nxt[1] - prev[1]
+    if (Math.abs(dx) >= Math.abs(dy)) out.push([p[0], p[1] + amount])
+    else out.push([p[0] + amount, p[1]])
+  }
+  out.push(pts[pts.length - 1])
+  return out
+}
+
+// Convert any diagonal segment into an L-bend so every segment is axis-aligned
+// (strict 90-degree turns only).
+function reorthogonalize(pts) {
+  const out = [pts[0]]
+  for (let i = 1; i < pts.length; i++) {
+    const prev = out[out.length - 1]
+    const cur = pts[i]
+    if (Math.abs(cur[0] - prev[0]) > 0.5 && Math.abs(cur[1] - prev[1]) > 0.5) {
+      out.push([cur[0], prev[1]])
+    }
+    out.push(cur)
+  }
+  return out
+}
+
 /**
  * Group wires by the device pair they connect and offset each group so the
  * cables run parallel instead of overlapping. Wires sharing a corridor but
@@ -466,20 +499,6 @@ export function beautifyCables(sub, spacing = 6) {
     components.get(r).push(w)
   }
 
-  // Offset interior points perpendicular, keeping endpoints fixed
-  const perpKeepEnds = (pts, amount) => {
-    const out = [pts[0]]
-    for (let i = 1; i < pts.length - 1; i++) {
-      const p = pts[i]
-      const dx = pts[i + 1][0] - pts[i - 1][0]
-      const dy = pts[i + 1][1] - pts[i - 1][1]
-      const len = Math.hypot(dx, dy) || 1
-      out.push([p[0] + (-dy / len) * amount, p[1] + (dx / len) * amount])
-    }
-    out.push(pts[pts.length - 1])
-    return out
-  }
-
   let bundled = 0
   for (const comp of components.values()) {
     if (comp.length < 2) continue
@@ -493,9 +512,112 @@ export function beautifyCables(sub, spacing = 6) {
     comp.forEach((wid, idx) => {
       const { wc, pts } = parsed.get(wid)
       const amount = (idx - (n - 1) / 2) * spacing
-      setWireNodes(wc, perpKeepEnds(pts, amount))
+      // axis-aligned offset keeps the path Manhattan, then re-orthogonalize
+      // any skewed segment into a 90-degree bend
+      setWireNodes(wc, reorthogonalize(orthOffset(pts, amount)))
       bundled++
     })
   }
   return bundled
+}
+
+/**
+ * Manhattan-route every wire so cables only run horizontally/vertically and
+ * turn at strict 90-degree angles. For each wire with >=2 device links, the
+ * path is rebuilt as an L (one bend) or Z (two bends), choosing the variant
+ * with fewest segments that stay over the hull. Endpoints land on the device
+ * positions (game formula: x + w/2, y - h/2). Returns number of wires routed.
+ */
+export function manhattanRouteCables(sub) {
+  const root = sub?.elements?.[0]
+  if (!root) return 0
+
+  // collect rects for "over hull" checks
+  const structRects = []
+  const allRects = []
+  const walkRects = (el) => {
+    if (!el?.elements) return
+    for (const c of el.elements) {
+      if ((c.name === 'Item' || c.name === 'Structure') && c.attributes?.rect) {
+        const [x, y, w, h] = rectOf(c.attributes.rect)
+        allRects.push([x, y, w, h])
+        if (c.name === 'Structure') structRects.push([x, y, w, h])
+      }
+      walkRects(c)
+    }
+  }
+  walkRects(root)
+  const over = (x, y) =>
+    allRects.some(([px, py, w, h]) => x - 2 <= px && px <= x + w + 2 && y - 2 <= py && py <= y + h + 2)
+  const segClear = (p1, p2, steps = 24) => {
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps
+      if (!over(p1[0] + (p2[0] - p1[0]) * t, p1[1] + (p2[1] - p1[1]) * t)) return false
+    }
+    return true
+  }
+
+  const wireItems = new Map()
+  const walkWire = (el) => {
+    if (!el?.elements) return
+    for (const c of el.elements) {
+      if (c.name === 'Item' && /wire$/.test(c.attributes?.identifier || '')) {
+        wireItems.set(c.attributes.ID, c)
+      }
+      walkWire(c)
+    }
+  }
+  walkWire(root)
+
+  const links = new Map()
+  const walkLinks = (el) => {
+    if (!el?.elements) return
+    for (const c of el.elements) {
+      if (c.name === 'ConnectionPanel') {
+        for (const io of c.elements || []) {
+          for (const lk of io.elements || []) {
+            if (lk.name === 'link' && wireItems.has(lk.attributes?.w)) {
+              if (!links.has(lk.attributes.w)) links.set(lk.attributes.w, [])
+              links.get(lk.attributes.w).push(el)
+            }
+          }
+        }
+      }
+      walkLinks(c)
+    }
+  }
+  walkLinks(root)
+
+  const manhattan = (c1, c2) => {
+    const [x1, y1] = c1
+    const [x2, y2] = c2
+    const mx = (x1 + x2) / 2
+    const my = (y1 + y2) / 2
+    const candidates = [
+      [c1, [x2, y1], c2],
+      [c1, [x1, y2], c2],
+      [c1, [mx, y1], [mx, y2], c2],
+      [c1, [x1, my], [x2, my], c2],
+    ]
+    const air = (p) => {
+      let ac = 0
+      for (let i = 0; i < p.length - 1; i++) if (!segClear(p[i], p[i + 1])) ac++
+      return ac
+    }
+    candidates.sort((a, b) => a.length - b.length || air(a) - air(b))
+    return candidates[0]
+  }
+
+  let routed = 0
+  for (const [wid, wireEl] of wireItems) {
+    const devs = links.get(wid) || []
+    if (devs.length < 2) continue
+    const wn = wireNodes(wireEl)
+    if (!wn) continue
+    const p1 = itemPosition(devs[0].attributes.rect)
+    const p2 = itemPosition(devs[1].attributes.rect)
+    setWireNodes(wn.wc, manhattan(p1, p2))
+    routed++
+  }
+  return routed
 }
