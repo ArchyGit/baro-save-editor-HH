@@ -12,7 +12,7 @@ function parseRects(sub) {
   // Collect every element with a rect that a wire endpoint can land on.
   // Only elements that actually have a ConnectionPanel are wireable.
   const rects = []
-  const root = sub?.elements?.[0]
+  const root = sub?.name === 'Submarine' ? sub : sub?.elements?.[0]
   if (!root) return rects
   const walk = (el) => {
     if (!el?.elements) return
@@ -59,7 +59,7 @@ function endpointOrphaned(rects, p) {
  */
 export function analyzeWires(sub) {
   const rects = parseRects(sub)
-  const root = sub?.elements?.[0]
+  const root = sub?.name === 'Submarine' ? sub : sub?.elements?.[0]
   const wires = []
   const walk = (el) => {
     if (!el?.elements) return
@@ -143,7 +143,7 @@ function rectCenter(rectStr) {
  * Returns { wireItems: Map<id, el>, links: Map<wireId, [{devEl, devId}]> }.
  */
 function collectWireLinks(sub) {
-  const root = sub?.elements?.[0]
+  const root = sub?.name === 'Submarine' ? sub : sub?.elements?.[0]
   const wireItems = new Map()
   const links = new Map()
   if (!root) return { wireItems, links }
@@ -188,7 +188,7 @@ function collectWireLinks(sub) {
  * Returns { repositioned, skipped }.
  */
 export function repositionWireItems(sub) {
-  const root = sub?.elements?.[0]
+  const root = sub?.name === 'Submarine' ? sub : sub?.elements?.[0]
   if (!root) return { repositioned: 0, skipped: 0 }
   const { wireItems, links } = collectWireLinks(sub)
 
@@ -247,7 +247,7 @@ export function repositionWireItems(sub) {
  * to be safe we leave them. Returns number of wire items removed.
  */
 export function removeUnlinkedWireItems(sub, minLinks = 2) {
-  const root = sub?.elements?.[0]
+  const root = sub?.name === 'Submarine' ? sub : sub?.elements?.[0]
   if (!root) return 0
   const turretWires = sub.__turretWireIds || new Set()
   const wireItems = new Map()
@@ -387,7 +387,7 @@ function reorthogonalize(pts) {
  * Returns number of wires offset.
  */
 export function beautifyCables(sub, spacing = 6) {
-  const root = sub?.elements?.[0]
+  const root = sub?.name === 'Submarine' ? sub : sub?.elements?.[0]
   if (!root) return 0
 
   const turretWires = sub.__turretWireIds || new Set()
@@ -559,7 +559,7 @@ const isTurretIdent = (ident) => {
 }
 
 function buildHull(sub) {
-  const root = sub?.elements?.[0]
+  const root = sub?.name === 'Submarine' ? sub : sub?.elements?.[0]
   const shell = []
   const per = new Map() // column -> merged plating intervals
   if (!root) return null
@@ -704,7 +704,7 @@ function buildHull(sub) {
  * Returns { routed, astar, stubs, failed }.
  */
 export function routeCablesInsideHull(sub) {
-  const root = sub?.elements?.[0]
+  const root = sub?.name === 'Submarine' ? sub : sub?.elements?.[0]
   if (!root) return { routed: 0, astar: 0, stubs: 0, failed: 0 }
   const hull = buildHull(sub)
   if (!hull) return { routed: 0, astar: 0, stubs: 0, failed: 0 }
@@ -914,7 +914,7 @@ export function routeCablesInsideHull(sub) {
  * routing to the sealed interior measured from the hull plating.
  */
 export function manhattanRouteCables(sub) {
-  const root = sub?.elements?.[0]
+  const root = sub?.name === 'Submarine' ? sub : sub?.elements?.[0]
   if (!root) return 0
 
   // collect rects for "over hull" checks
